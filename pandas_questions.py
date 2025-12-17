@@ -15,11 +15,14 @@ import matplotlib.pyplot as plt
 
 def load_data():
     """Load data from the CSV files referundum/regions/departments."""
-    referendum = pd.DataFrame({})
-    regions = pd.DataFrame({})
-    departments = pd.DataFrame({})
+    referendum = pd.read_csv("data/referendum.csv", sep=';')
+    regions = pd.read_csv("data/regions.csv")
+    departments = pd.read_csv("data/departments.csv")
 
     return referendum, regions, departments
+
+
+referendum, regions, departments = load_data()
 
 
 def merge_regions_and_departments(regions, departments):
@@ -28,21 +31,53 @@ def merge_regions_and_departments(regions, departments):
     The columns in the final DataFrame should be:
     ['code_reg', 'name_reg', 'code_dep', 'name_dep']
     """
+    regions.rename(columns={'code': 'code_reg', 'name': 'name_reg'},
+                   inplace=True)
+    departments.rename(columns={'region_code': 'code_reg',
+                                'code': 'code_dep',
+                                'name': 'name_dep'}, inplace=True)
+    regions_and_departments = regions.merge(departments, on='code_reg')
+    return regions_and_departments[['code_reg', 'name_reg', 'code_dep',
+                                    'name_dep']]
 
-    return pd.DataFrame({})
+
+def _normalize_dep_code(s: pd.Series) -> pd.Series:
+    s = s.astype(str).str.strip().str.upper()
+    # zfill apenas para códigos puramente numéricos com 1 ou 2 dígitos
+    mask_1or2_digits = s.str.fullmatch(r"\d{1,2}", na=False)
+    s.loc[mask_1or2_digits] = s.loc[mask_1or2_digits].str.zfill(2)
+    return s
 
 
 def merge_referendum_and_areas(referendum, regions_and_departments):
     """Merge referendum and regions_and_departments in one DataFrame.
 
-    You can drop the lines relative to DOM-TOM-COM departments, and the
-    french living abroad, which all have a code that contains `Z`.
-
-    DOM-TOM-COM departments are departements that are remote from metropolitan
-    France, like Guadaloupe, Reunion, or Tahiti.
+    Drop lines relative to DOM-TOM-COM departments and french living abroad,
+    which all have a code that contains `Z`.
     """
+    ref = referendum.copy()
+    rad = regions_and_departments.copy()
 
-    return pd.DataFrame({})
+    # cria colunas esperadas pelo teste sem destruir as originais
+    ref["code_dep"] = _normalize_dep_code(ref["Department code"])
+    ref["name_dep"] = ref["Department name"]
+
+    rad["code_dep"] = _normalize_dep_code(rad["code_dep"])
+
+    # remove códigos com Z nos dois lados (DOM/TOM/COM + estrangeiro)
+    ref = ref[~ref["code_dep"].str.contains("Z", na=False)]
+    rad = rad[~rad["code_dep"].str.contains("Z", na=False)]
+
+    # evita name_dep_x / name_dep_y: mantém name_dep do referendo e remove do
+    # rad
+    rad = rad.drop(columns=["name_dep"])
+
+    out = ref.merge(rad, on="code_dep", how="inner")
+
+    # garante que não tem NaN (o teste pede isso)
+    out = out.dropna()
+
+    return out
 
 
 def compute_referendum_result_by_regions(referendum_and_areas):
@@ -51,8 +86,14 @@ def compute_referendum_result_by_regions(referendum_and_areas):
     The return DataFrame should be indexed by `code_reg` and have columns:
     ['name_reg', 'Registered', 'Abstentions', 'Null', 'Choice A', 'Choice B']
     """
+    cols_counts = ['Registered', 'Abstentions', 'Null', 'Choice A', 'Choice B']
 
-    return pd.DataFrame({})
+    out = (
+        referendum_and_areas
+        .groupby('code_reg', dropna=False)
+        .agg({'name_reg': 'first', **{c: 'sum' for c in cols_counts}})
+    )
+    return out[['name_reg'] + cols_counts]
 
 
 def plot_referendum_map(referendum_result_by_regions):
@@ -64,8 +105,23 @@ def plot_referendum_map(referendum_result_by_regions):
       should display the rate of 'Choice A' over all expressed ballots.
     * Return a gpd.GeoDataFrame with a column 'ratio' containing the results.
     """
-
-    return gpd.GeoDataFrame({})
+    regions_geojson = gpd.read_file('data/regions.geojson')
+    regions_geojson.rename(columns={'code': 'code_reg'}, inplace=True)
+    referendum_result_by_regions = referendum_result_by_regions.merge(
+        regions_geojson, on='code_reg', how='left')
+    referendum_result_by_regions['ratio'] = (
+        referendum_result_by_regions['Choice A'] /
+        (referendum_result_by_regions['Registered'] -
+         referendum_result_by_regions['Abstentions'] -
+         referendum_result_by_regions['Null'])
+        )
+    referendum_result_by_regions = referendum_result_by_regions[
+        ['code_reg', 'name_reg', 'ratio', 'geometry']]
+    referendum_result_by_regions = gpd.GeoDataFrame(
+        referendum_result_by_regions)
+    referendum_result_by_regions.plot('ratio', legend=True, vmin=0,
+                                      vmax=1, cmap='RdBu')
+    return referendum_result_by_regions
 
 
 if __name__ == "__main__":
